@@ -1,4 +1,6 @@
 crawls/*
 .DS_Store
-releases/*
+dist/
 archive.ini
+.env
+.toolkit/

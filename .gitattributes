@@ -1,0 +1,3 @@
+# Files baked into the binary run inside a Linux container and need LF endings.
+internal/assets/files/** text eol=lf
+*.sh text eol=lf
