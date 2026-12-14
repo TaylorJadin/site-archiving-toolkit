@@ -66,7 +66,7 @@ func Enqueue(cfg *config.Config, urls []ParsedURL) error {
 		fmt.Fprintf(&b, "# Site Archiving Toolkit crawl job, queued %s\n", time.Now().Format(time.RFC3339))
 		fmt.Fprintf(&b, "JOB_URL=%s\n", shellQuote(u.URL))
 		fmt.Fprintf(&b, "JOB_NAME=%s\n", shellQuote(u.Name))
-		for _, key := range []string{config.CreateZip, config.RedirectTemplate, config.SkipExistingCrawls} {
+		for _, key := range []string{config.RedirectTemplate, config.SkipExistingCrawls} {
 			fmt.Fprintf(&b, "%s=%t\n", key, cfg.Bool(key))
 		}
 		fmt.Fprintf(&b, "BROWSERTRIX_ARGS=%s\n", shellArray(browsertrixArgs))

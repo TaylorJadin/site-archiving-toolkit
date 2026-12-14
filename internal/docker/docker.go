@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -94,22 +95,31 @@ func Stream(ctx context.Context, stdin io.Reader, lines func(string), env []stri
 	return nil
 }
 
-// ContainerState reports whether a container exists and is running, and
-// returns one of its labels.
-func ContainerState(ctx context.Context, name, label string) (exists, running bool, labelValue string, err error) {
-	format := "{{.State.Running}}"
-	if label != "" {
-		format += fmt.Sprintf("|{{index .Config.Labels %q}}", label)
-	}
-	out, err := Output(ctx, "container", "inspect", "--format", format, name)
+// Container describes a container.
+type Container struct {
+	Exists  bool
+	Running bool
+	Image   string
+	Labels  map[string]string
+}
+
+// Inspect describes a container. One that doesn't exist isn't an error.
+func Inspect(ctx context.Context, name string) (Container, error) {
+	out, err := Output(ctx, "container", "inspect", "--format",
+		"{{.State.Running}}|{{.Config.Image}}|{{json .Config.Labels}}", name)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such") {
-			return false, false, "", nil
+			return Container{}, nil
 		}
-		return false, false, "", err
+		return Container{}, err
 	}
-	state, value, _ := strings.Cut(out, "|")
-	return true, state == "true", value, nil
+	parts := strings.SplitN(out, "|", 3)
+	if len(parts) != 3 {
+		return Container{}, fmt.Errorf("unexpected output from docker inspect: %q", out)
+	}
+	c := Container{Exists: true, Running: parts[0] == "true", Image: parts[1]}
+	_ = json.Unmarshal([]byte(parts[2]), &c.Labels)
+	return c, nil
 }
 
 // ImageExists reports whether an image is available locally.

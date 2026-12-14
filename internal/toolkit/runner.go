@@ -22,7 +22,7 @@ const (
 // RunnerImageTag returns the crawler image for the current embedded files and
 // base image. A new tag means the image needs to be built.
 func RunnerImageTag(cfg *config.Config) (string, error) {
-	hash, err := assets.Hash(cfg.BrowsertrixImage())
+	hash, err := assets.Hash(assets.Runner, cfg.BrowsertrixImage())
 	if err != nil {
 		return "", err
 	}
@@ -42,14 +42,20 @@ func BuildImage(ctx context.Context, cfg *config.Config, update bool, progress f
 	if err != nil {
 		return err
 	}
-	buildContext, err := assets.BuildContext()
+	return buildImage(ctx, assets.Runner, RunnerImage, tag, update, progress,
+		"--build-arg", "BROWSERTRIX_IMAGE="+cfg.BrowsertrixImage())
+}
+
+// buildImage builds one of the toolkit's images from its embedded files and
+// tags it repo:tag, then removes older builds of it. With update set, it
+// pulls the newest base image and rebuilds from scratch.
+func buildImage(ctx context.Context, image, repo, tag string, update bool, progress func(string), extraArgs ...string) error {
+	buildContext, err := assets.BuildContext(image)
 	if err != nil {
 		return err
 	}
-	args := []string{"build", "-t", tag,
-		"--build-arg", "BROWSERTRIX_IMAGE=" + cfg.BrowsertrixImage(),
-		"--label", "site-archiving-toolkit=runner",
-	}
+	args := []string{"build", "-t", tag, "--label", "site-archiving-toolkit=" + image}
+	args = append(args, extraArgs...)
 	if update {
 		args = append(args, "--pull", "--no-cache")
 	}
@@ -60,13 +66,14 @@ func BuildImage(ctx context.Context, cfg *config.Config, update bool, progress f
 	if err := docker.Stream(ctx, bytes.NewReader(buildContext), progress, env, args...); err != nil {
 		return err
 	}
-	removeOldImages(ctx, tag)
+	removeOldImages(ctx, repo, tag)
 	return nil
 }
 
-// removeOldImages deletes crawler images left over from earlier versions.
-func removeOldImages(ctx context.Context, keep string) {
-	out, err := docker.Output(ctx, "image", "ls", RunnerImage, "--format", "{{.Repository}}:{{.Tag}}")
+// removeOldImages deletes images left over from earlier versions. Images
+// that are still in use are left alone.
+func removeOldImages(ctx context.Context, repo, keep string) {
+	out, err := docker.Output(ctx, "image", "ls", repo, "--format", "{{.Repository}}:{{.Tag}}")
 	if err != nil {
 		return
 	}
@@ -79,8 +86,8 @@ func removeOldImages(ctx context.Context, keep string) {
 
 // RunnerRunning reports whether crawls are in progress.
 func RunnerRunning(ctx context.Context) (bool, error) {
-	_, running, _, err := docker.ContainerState(ctx, RunnerContainer, "")
-	return running, err
+	c, err := docker.Inspect(ctx, RunnerContainer)
+	return c.Running, err
 }
 
 // StartRunner starts the container that works through the queue. The crawler
@@ -94,14 +101,14 @@ func StartRunner(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 	// Another copy of the app (or the archive command) may have started it.
-	exists, running, _, err := docker.ContainerState(ctx, RunnerContainer, "")
+	c, err := docker.Inspect(ctx, RunnerContainer)
 	if err != nil {
 		return err
 	}
-	if running {
+	if c.Running {
 		return nil
 	}
-	if exists {
+	if c.Exists {
 		// Left over from a crash; free up the name.
 		_ = docker.Remove(ctx, RunnerContainer)
 	}

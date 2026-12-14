@@ -36,8 +36,8 @@ Usage:
   site-archiving-toolkit [--dir DIR] archive URL...  queue sites and start crawling
   site-archiving-toolkit [--dir DIR] status          show crawl progress
   site-archiving-toolkit [--dir DIR] stop            stop crawling and clear the queue
-  site-archiving-toolkit [--dir DIR] server start    start the preview web server
-  site-archiving-toolkit [--dir DIR] server stop     stop the preview web server
+  site-archiving-toolkit [--dir DIR] server start    serve every archive, to view or download in a browser
+  site-archiving-toolkit [--dir DIR] server stop     stop the web server
   site-archiving-toolkit [--dir DIR] update          update Browsertrix Crawler to the newest version
 
 Options:
@@ -102,6 +102,9 @@ func run(args []string) error {
 	if err != nil {
 		return folderError(folder, err)
 	}
+	// Crawls made by earlier versions keep their archive in a folder of its
+	// own; move it up to where crawls keep it now.
+	toolkit.FlattenCrawls(cfg)
 
 	switch cmd {
 	case "":
@@ -225,8 +228,18 @@ func status(cfg *config.Config) error {
 			fmt.Printf("  %s  %s  %s\n", h.Time.Format("Jan 2 3:04 PM"), h.Result, h.URL)
 		}
 	}
-	if st.Server.Running {
-		fmt.Printf("\nPreview server: %s\n", st.Server.URL(""))
+	switch {
+	case st.Server.ServingAll(cfg):
+		fmt.Printf("\nWeb server: serving all archives at %s\n", st.Server.Home(cfg))
+	case st.Server.RunningFor(cfg):
+		name := st.Server.Folder
+		crawls, _ := toolkit.ListCrawls(cfg)
+		for _, c := range crawls {
+			if c.Folder == name {
+				name = c.Site
+			}
+		}
+		fmt.Printf("\nWeb server: serving %s at %s\n", name, st.Server.Home(cfg))
 	}
 	return nil
 }
@@ -263,17 +276,14 @@ func server(cfg *config.Config, action string) error {
 		if err := toolkit.StopServer(ctx); err != nil {
 			return err
 		}
-		fmt.Println("Stopped the preview server.")
+		fmt.Println("Stopped the web server.")
 		return nil
 	}
-	if err := toolkit.StartServer(ctx, cfg); err != nil {
-		return err
-	}
-	st, err := toolkit.Server(ctx)
+	st, err := toolkit.ServeAll(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Serving %s at %s\n", cfg.CrawlsDir(), st.URL(""))
+	fmt.Printf("Serving all archives at %s\nOpen it in a browser to view them or download them as zip files.\n", st.Home(cfg))
 	return nil
 }
 

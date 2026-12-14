@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
@@ -24,20 +26,11 @@ type screen int
 
 const (
 	screenHome     screen = iota // the box for adding sites, the crawl in progress, the queue and finished crawls
-	screenLog                    // the log of one crawl, or of the crawler build
+	screenLog                    // one crawl, with its log (or the crawler build's log)
 	screenSettings               // the settings in the .env file
 )
 
-// screenTitles are shown in the header after the app's name.
-var screenTitles = map[screen]string{
-	screenLog:      "Log",
-	screenSettings: "Settings",
-}
-
-// The header and footer are each three lines tall.
-const chromeHeight = 6
-
-// confirmation is a yes/no question shown in the footer.
+// confirmation is a yes/no question shown with the buttons.
 type confirmation struct {
 	prompt string
 	yes    func(m *model) tea.Cmd
@@ -52,6 +45,8 @@ type model struct {
 	styles        styles
 	screen        screen
 	spinner       spinner.Model
+	help          bool // the keyboard shortcuts are showing (see help.go)
+	helpOffset    int  // how far they're scrolled
 
 	// Docker
 	dockerChecked bool
@@ -95,11 +90,12 @@ type model struct {
 	logLoading bool
 
 	// Settings screen
+	settingsFrom  screen // the screen to go back to
 	settingCursor int
 	editing       bool
 	editInput     textinput.Model
 
-	// Footer
+	// Buttons and the message line under them
 	confirm  *confirmation
 	busy     string
 	flash    string
@@ -197,7 +193,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Leave most of a short window for the list below the box.
 		m.input.MaxHeight = min(5, max(1, (m.bodyHeight()-10)/2))
 		m.input.SetWidth(max(20, m.contentWidth()-4))
-		m.editInput.SetWidth(max(10, m.contentWidth()-32))
+		m.editInput.SetWidth(max(10, m.contentWidth()-settingLabelWidth()-4))
 		m.syncLogView()
 		m.scrollToCursor()
 		return m, nil
@@ -257,7 +253,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case crawlsMsg:
 		m.crawls, m.crawlsErr = msg.crawls, msg.err
 		m.syncCursor()
-		return m, m.sizeCrawls()
+		cmds := []tea.Cmd{m.sizeCrawls()}
+		if m.serverOn() {
+			// Crawls have finished or gone: the server's list should show it.
+			cmds = append(cmds, refreshServer(m.ctx, m.cfg))
+		}
+		return m, tea.Batch(cmds...)
+
+	case serverRefreshedMsg:
+		switch {
+		case msg.err != nil:
+			m.setFlash(msg.err.Error(), true)
+		case msg.stopped:
+			m.status.Server = toolkit.ServerState{}
+			m.setFlash("Stopped the server: the archive it was serving is gone", false)
+			// The server's link has gone from the list.
+			m.scrollToCursor()
+			m.syncLogView()
+		}
+		return m, nil
 
 	case sizesMsg:
 		m.sizing = false
@@ -276,6 +290,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case doneMsg:
 		m.busy = ""
+		if msg.server != nil {
+			// The server's link in the list may have come or gone.
+			m.status.Server = *msg.server
+			m.scrollToCursor()
+			m.syncLogView()
+		}
 		if msg.err != nil {
 			m.setFlash(msg.err.Error(), true)
 		} else if msg.text != "" {
@@ -307,6 +327,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+
+	case clickMsg:
+		return m.handleClick(msg)
+
+	case tea.MouseWheelMsg:
+		return m.handleWheel(msg)
+
+	case tea.MouseMsg:
+		// Clicks arrive as clickMsgs (see onMouse).
+		return m, nil
 	}
 
 	// Anything else (cursor blinks and so on) goes to the focused input.
@@ -325,6 +355,13 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 	if k == "ctrl+c" {
 		return m, tea.Quit
+	}
+	if m.help {
+		return m.updateHelp(k)
+	}
+	if k == "?" && m.canShowHelp() {
+		m.help, m.helpOffset = true, 0
+		return m, nil
 	}
 
 	if m.confirm != nil {
@@ -350,6 +387,11 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.busy != "" && m.changesThings(k) {
+		// One thing at a time: the message line says what's going on.
+		return m, nil
+	}
+
 	switch {
 	case m.screen == screenHome && m.inputFocused:
 		return m.updateInput(msg)
@@ -361,12 +403,132 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m.updateHome(msg)
 }
 
+// changesThings reports whether a key starts something that has to wait
+// until what the app is busy with (starting the server, say) is done.
+func (m model) changesThings(k string) bool {
+	switch {
+	case m.screen == screenHome && m.inputFocused:
+		return false
+	case m.screen == screenSettings && m.editing:
+		return k == "enter" // saving can restart the server
+	case m.screen == screenSettings:
+		return k == "r" || k == "u"
+	}
+	switch k {
+	case "d", "delete", "backspace", "r", "x":
+		return true
+	}
+	return false
+}
+
+// handleClick acts on a click on a button or a part of the screen.
+func (m model) handleClick(c clickMsg) (tea.Model, tea.Cmd) {
+	if c.kind == zoneButton {
+		return m.handleKey(keyPress(c.key))
+	}
+	if m.confirm != nil || !m.dockerChecked || m.dockerErr != nil {
+		return m, nil
+	}
+	if c.kind == zoneCrumb {
+		return m.clickCrumb(c.idx)
+	}
+	if m.busy != "" {
+		return m, nil
+	}
+	switch {
+	case c.kind == zoneLink && c.key != "":
+		return m, openLink(c.key)
+	case m.screen == screenHome && c.kind == zoneInput:
+		return m, m.focusInput()
+	case m.screen == screenHome && c.kind == zoneItem:
+		return m.clickItem(c.key)
+	case m.screen == screenSettings && c.kind == zoneSetting:
+		return m.clickSetting(c.idx)
+	}
+	return m, nil
+}
+
+// clickCrumb goes where a breadcrumb in the header leads.
+func (m model) clickCrumb(to int) (tea.Model, tea.Cmd) {
+	if to == crumbHome {
+		m.help = false
+	}
+	switch {
+	case to == crumbHome && m.screen != screenHome:
+		m.goHome()
+	case to == crumbCrawl && m.screen == screenSettings:
+		m.closeSettings()
+	}
+	return m, nil
+}
+
+// handleWheel scrolls the list, the log or the settings.
+func (m model) handleWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
+	if m.confirm != nil || !m.dockerChecked || m.dockerErr != nil {
+		return m, nil
+	}
+	delta := 0
+	switch msg.Button {
+	case tea.MouseWheelUp:
+		delta = -1
+	case tea.MouseWheelDown:
+		delta = 1
+	default:
+		return m, nil
+	}
+	if m.help {
+		return m.updateHelp(map[int]string{-1: "up", 1: "down"}[delta])
+	}
+	switch m.screen {
+	case screenLog:
+		var cmd tea.Cmd
+		m.logView, cmd = m.logView.Update(msg)
+		return m, cmd
+	case screenSettings:
+		if !m.editing {
+			m.settingCursor = min(max(m.settingCursor+delta, 0), len(config.Settings)-1)
+		}
+		return m, nil
+	}
+	if m.inputFocused {
+		if delta < 0 || len(m.items()) == 0 {
+			return m, nil
+		}
+		m.blurInput()
+		return m, nil
+	}
+	if delta < 0 && m.cursor == 0 {
+		return m, nil
+	}
+	m.moveCursor(delta)
+	return m, nil
+}
+
 // goHome closes the log or settings screen.
 func (m *model) goHome() {
 	m.screen = screenHome
 	m.editing = false
 	m.editInput.Blur()
 	m.syncCursor()
+}
+
+// openSettings shows the settings, from the home or a crawl's screen.
+func (m *model) openSettings() {
+	m.reloadConfig()
+	m.settingsFrom = m.screen
+	m.screen = screenSettings
+}
+
+// closeSettings goes back to the screen the settings were opened from.
+func (m *model) closeSettings() {
+	if m.settingsFrom == screenLog {
+		m.editing = false
+		m.editInput.Blur()
+		m.screen = screenLog
+		m.syncLogView()
+		return
+	}
+	m.goHome()
 }
 
 // reloadConfig picks up changes made to the .env file outside the app.
@@ -389,6 +551,12 @@ func (m model) handleStatus(msg statusMsg) (tea.Model, tea.Cmd) {
 	m.status = msg.status
 
 	var cmds []tea.Cmd
+
+	// The server was started before the app was, or outside it: crawls may
+	// have finished since it last updated its list.
+	if m.serverOn() && !prev.Server.RunningFor(m.cfg) {
+		cmds = append(cmds, refreshServer(m.ctx, m.cfg))
+	}
 
 	// A crawl started or finished: refresh the list of crawls.
 	crawl := ""
@@ -461,6 +629,10 @@ func (m model) handleBuild(msg buildMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) setFlash(text string, isErr bool) {
+	if r, size := utf8.DecodeRuneInString(text); size > 0 {
+		// Errors are usually written in lower case.
+		text = string(unicode.ToUpper(r)) + text[size:]
+	}
 	m.flash, m.flashErr, m.flashAt = text, isErr, time.Now()
 }
 
@@ -471,14 +643,33 @@ func (m model) flashDuration() time.Duration {
 	return 6 * time.Second
 }
 
-func (m *model) toggleServer() tea.Cmd {
-	if m.status.Server.Running {
-		m.busy = "Stopping the preview server"
-		return stopServer(m.ctx)
+// serverOn reports whether the web server is running for this folder.
+func (m model) serverOn() bool {
+	return m.status.Server.RunningFor(m.cfg)
+}
+
+// servedName is the name of the one archive the server serves.
+func (m model) servedName() string {
+	folder := m.status.Server.Folder
+	for _, c := range m.crawls {
+		if c.Folder == folder {
+			return c.Site
+		}
 	}
-	m.reloadConfig()
-	m.busy = "Starting the preview server"
-	return startServer(m.ctx, m.cfg)
+	return folder
+}
+
+// shownLinks are the links on screen, by the index of their zone.
+func (m model) shownLinks() []string {
+	switch m.screen {
+	case screenHome:
+		return m.serverLinks()
+	case screenLog:
+		if l, ok := m.viewedLinks(); ok {
+			return []string{l.Archive, l.Zip}
+		}
+	}
+	return nil
 }
 
 // contentWidth is the usable width inside the app's side margins.
@@ -486,9 +677,62 @@ func (m model) contentWidth() int {
 	return max(0, m.width-4)
 }
 
-// bodyHeight is the height between the header and the footer.
+// bodyHeight is the height under the header.
 func (m model) bodyHeight() int {
-	return max(0, m.height-chromeHeight)
+	return max(0, m.height-m.headerHeight())
+}
+
+// headerHeight is the height of the header: a blank line, the app's name,
+// the rule, the buttons (on one row or more) and the message line.
+func (m model) headerHeight() int {
+	return 4 + len(m.buttonRowsNow())
+}
+
+// buttonRowsNow lays out the buttons for what's on screen, keeping room for
+// as many rows as the screen's other buttons would take (see
+// buttonVariants).
+func (m model) buttonRowsNow() []string {
+	w := m.contentWidth()
+	lead := ""
+	if m.confirm != nil {
+		lead = m.confirm.prompt
+	}
+	rows := m.buttonRows(w, lead, m.buttons())
+	for _, v := range m.buttonVariants() {
+		for n := len(m.buttonRows(w, "", v)); len(rows) < n; {
+			rows = append(rows, "")
+		}
+	}
+	return rows
+}
+
+// buttonVariants are the other buttons the screen can show as the selection
+// or the server changes. The header keeps room for the most rows any of them
+// take, so the screen under it doesn't jump around.
+func (m model) buttonVariants() [][]button {
+	if m.help || !m.dockerChecked || m.dockerErr != nil {
+		return nil
+	}
+	switch m.screen {
+	case screenLog:
+		if c, ok := m.viewedCrawl(); ok && canServe(c) {
+			return [][]button{servableButtons("Serve archive"), servableButtons("Serve only this"), servableButtons("Stop server")}
+		}
+	case screenSettings:
+		return [][]button{
+			{{"esc", "Back"}, {"enter", "Change"}, {"r", "Reset"}, groupBreak, {"u", "Update crawler"}, {"q", "Quit"}},
+			{{"esc", "Cancel"}, {"enter", "Save"}, {"ctrl+c", "Quit"}},
+		}
+	case screenHome:
+		v := [][]button{m.boxButtons()}
+		for _, kind := range []itemKind{itemCurrent, itemQueued, itemServer, itemServing, itemCrawl} {
+			for _, mode := range []serverMode{serverOff, serverAll, serverOne} {
+				v = append(v, m.listButtons(item{kind: kind}, true, mode))
+			}
+		}
+		return v
+	}
+	return nil
 }
 
 func (m model) View() tea.View {
@@ -498,10 +742,25 @@ func (m model) View() tea.View {
 	if m.width == 0 {
 		return v
 	}
+	content, areas := findZones(m.render())
+	v.SetContent(content)
+	v.MouseMode = tea.MouseModeCellMotion
+	v.OnMouse = m.onMouse(areas)
+
+	if c := m.status.Current; c != nil && c.Stats != nil && c.Stats.Total > 0 {
+		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarDefault, c.Stats.Crawled*100/c.Stats.Total)
+	} else if m.status.RunnerRunning || m.building {
+		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
+	}
+	return v
+}
+
+// render draws the whole screen, with the markers for clickable parts still
+// in it (see findZones).
+func (m model) render() string {
 	if m.width < 50 || m.height < 15 {
-		v.SetContent(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
-			m.styles.mutedText.Render("Make the window a bit bigger")))
-		return v
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+			m.styles.mutedText.Render("Make the window a bit bigger"))
 	}
 
 	bodyHeight := m.bodyHeight()
@@ -512,6 +771,8 @@ func (m model) View() tea.View {
 			m.spinner.View()+" Checking Docker…")
 	case m.dockerErr != nil:
 		body = m.viewDockerError(bodyHeight)
+	case m.help:
+		body = m.viewHelp(bodyHeight)
 	default:
 		switch m.screen {
 		case screenLog:
@@ -524,97 +785,152 @@ func (m model) View() tea.View {
 	}
 	body = lipgloss.NewStyle().Width(m.contentWidth()).Height(bodyHeight).MaxHeight(bodyHeight).Render(body)
 
-	content := lipgloss.JoinVertical(lipgloss.Left, m.viewHeader(), body, m.viewFooter())
-	v.SetContent(lipgloss.NewStyle().Padding(0, 2).Render(content))
-
-	if c := m.status.Current; c != nil && c.Stats != nil && c.Stats.Total > 0 {
-		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarDefault, c.Stats.Crawled*100/c.Stats.Total)
-	} else if m.status.RunnerRunning || m.building {
-		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
-	}
-	return v
+	content := lipgloss.JoinVertical(lipgloss.Left, m.viewHeader(), body)
+	return lipgloss.NewStyle().Padding(0, 2).Render(content)
 }
 
 func (m model) viewHeader() string {
 	s := m.styles
 	w := m.contentWidth()
 
-	name := s.title.Render("Site Archiving Toolkit")
-	where := ""
-	if title, ok := screenTitles[m.screen]; ok && m.dockerChecked && m.dockerErr == nil {
-		where = s.mutedText.Render("  ›  ") + s.heading.Render(title)
-	}
-
+	// The web server's status is on the home screen's list, not up here.
 	var rightStr string
-	switch {
-	case m.dockerErr != nil:
+	if m.dockerErr != nil {
 		rightStr = s.errText.Render("● Docker unavailable")
-	case m.dockerChecked && m.status.Server.Running:
-		host := strings.TrimSuffix(strings.TrimPrefix(m.status.Server.URL(""), "http://"), "/")
-		rightStr = s.okText.Render("●") + " " + s.text.Render("Preview at "+host)
-	case m.dockerChecked:
-		rightStr = s.faintText.Render("○ Preview off")
 	}
-	// Leave out the version, then the status on the right, if they don't fit.
-	top := name + where
-	for _, left := range []string{name + " " + s.faintText.Render(m.version) + where, name + where} {
-		if gap := w - lipgloss.Width(left) - lipgloss.Width(rightStr); gap >= 2 {
-			top = left + strings.Repeat(" ", gap) + rightStr
-			break
-		}
-	}
-	rule := s.rule.Render(strings.Repeat("─", w))
-	return lipgloss.JoinVertical(lipgloss.Left, "", truncate(top, w), rule)
+	left := m.breadcrumbs(w - 2 - lipgloss.Width(rightStr))
+	right := truncate(rightStr, max(0, w-lipgloss.Width(left)-2))
+	top := left + strings.Repeat(" ", max(2, w-lipgloss.Width(left)-lipgloss.Width(right))) + right
+	lines := []string{"", truncate(top, w), s.rule.Render(strings.Repeat("─", w))}
+	lines = append(lines, m.buttonRowsNow()...)
+	return strings.Join(append(lines, truncate(m.message(), w)), "\n")
 }
 
-func (m model) viewFooter() string {
-	s := m.styles
-	w := m.contentWidth()
-	var status string
-	switch {
-	case m.confirm != nil:
-		status = s.confirm.Render(m.confirm.prompt)
-	case m.busy != "":
-		status = m.spinner.View() + " " + s.text.Render(m.busy+"…")
-	case m.flash != "":
-		if m.flashErr {
-			status = s.flashErr.Render("✗ " + m.flash)
-		} else {
-			status = s.flashOK.Render("✓ " + m.flash)
-		}
-	case m.screen == screenHome && m.dockerChecked && m.dockerErr == nil:
-		if m.inputFocused {
-			status = m.inputDetail()
-		} else {
-			status = m.selectedDetail()
-		}
-	}
-	return lipgloss.JoinVertical(lipgloss.Left,
-		s.rule.Render(strings.Repeat("─", w)),
-		truncate(status, w),
-		s.helpFit(w, m.help()...),
-	)
+// Where clicks on the header's breadcrumbs go.
+const (
+	crumbHome  = iota // the home screen
+	crumbCrawl        // the crawl's screen (from its settings)
+	crumbHere         // nowhere: it's the screen that's showing
+)
+
+// crumb is a part of the header's breadcrumbs, which show where the screen
+// is: the app's name, then the screens under it.
+type crumb struct {
+	label  string
+	detail string // which one, after the label (the crawl's site, say)
+	to     int    // where clicking it goes
 }
 
-// help lists the keys for the footer as key, description pairs, most useful
-// first: the footer leaves out whatever doesn't fit.
-func (m model) help() []string {
-	if m.confirm != nil {
-		return []string{"y", "yes", "n", "no"}
-	}
+func (m model) crumbs() []crumb {
+	crumbs := []crumb{{label: "Site Archiving Toolkit", to: crumbHome}}
 	if !m.dockerChecked || m.dockerErr != nil {
-		return []string{"r", "retry", "q", "quit"}
+		return crumbs
+	}
+	if m.help {
+		return append(crumbs, crumb{label: "Keyboard shortcuts", to: crumbHere})
+	}
+	crawl := crumb{label: "Crawl", detail: toolkit.SiteName(m.logFor.title), to: crumbCrawl}
+	if m.logFor.build {
+		crawl = crumb{label: "Crawler setup", to: crumbCrawl}
 	}
 	switch m.screen {
 	case screenLog:
-		return []string{"↑/↓", "scroll", "esc", "back"}
+		crawl.to = crumbHere
+		crumbs = append(crumbs, crawl)
 	case screenSettings:
-		if m.editing {
-			return []string{"enter", "save", "esc", "cancel"}
+		if m.settingsFrom == screenLog {
+			crumbs = append(crumbs, crawl)
 		}
-		return []string{"enter", "change", "r", "reset", "u", "update crawler", "esc", "back"}
+		crumbs = append(crumbs, crumb{label: "Settings", to: crumbHere})
 	}
-	return m.homeHelp()
+	return crumbs
+}
+
+// breadcrumbs renders the crumbs in at most width cells if they fit: in
+// full, then with the crawl's site cut short or left out, then with just
+// the app's name and the screen's.
+func (m model) breadcrumbs(width int) string {
+	s := m.styles
+	crumbs := m.crumbs()
+	render := func(crumbs []crumb, detailW int) string {
+		var b strings.Builder
+		for i, c := range crumbs {
+			text := s.title.Render(c.label)
+			if i > 0 {
+				b.WriteString(s.mutedText.Render("  ›  "))
+				text = s.heading.Render(c.label)
+			}
+			if c.detail != "" && detailW != 0 {
+				d := c.detail
+				if detailW > 0 {
+					d = truncate(d, detailW)
+				}
+				text += " " + s.text.Render(d)
+			}
+			b.WriteString(mark(zone{zoneCrumb, c.to}, text))
+		}
+		return b.String()
+	}
+	if full := render(crumbs, -1); lipgloss.Width(full) <= width {
+		return full
+	}
+	bare := render(crumbs, 0)
+	if room := width - lipgloss.Width(bare) - 1; room >= 6 {
+		return render(crumbs, room)
+	}
+	if lipgloss.Width(bare) <= width {
+		return bare
+	}
+	if last := crumbs[len(crumbs)-1]; len(crumbs) > 2 {
+		if short := render([]crumb{crumbs[0], last}, 0); lipgloss.Width(short) <= width {
+			return short
+		}
+	}
+	return render(crumbs[:1], 0)
+}
+
+// message is the line under the buttons: what the app is doing, what it
+// just did, or what's typed in the box for adding sites.
+func (m model) message() string {
+	s := m.styles
+	switch {
+	case m.busy != "":
+		return m.spinner.View() + " " + s.text.Render(m.busy+"…")
+	case m.flash != "" && m.flashErr:
+		return s.flashErr.Render("✗ " + m.flash)
+	case m.flash != "":
+		return s.flashOK.Render("✓ " + m.flash)
+	case m.screen == screenHome && m.inputFocused && m.dockerChecked && m.dockerErr == nil:
+		return m.inputDetail()
+	}
+	return ""
+}
+
+// buttons lists what can be done right now. esc and enter go at the left
+// (see buttonRows); the rest go at the right in this order, ending with
+// settings and quit.
+func (m model) buttons() []button {
+	if m.help {
+		return []button{{"esc", "Close"}, {"q", "Quit"}}
+	}
+	if m.confirm != nil {
+		return []button{{"y", "Yes"}, {"n", "No"}}
+	}
+	if !m.dockerChecked || m.dockerErr != nil {
+		return []button{{"r", "Retry"}, {"q", "Quit"}}
+	}
+	switch m.screen {
+	case screenLog:
+		return m.logButtons()
+	case screenSettings:
+		// Both are in buttonVariants too.
+		if m.editing {
+			// Keys type into the setting, so quitting takes ctrl+c.
+			return []button{{"esc", "Cancel"}, {"enter", "Save"}, {"ctrl+c", "Quit"}}
+		}
+		return []button{{"esc", "Back"}, {"enter", "Change"}, {"r", "Reset"}, groupBreak, {"u", "Update crawler"}, {"q", "Quit"}}
+	}
+	return m.homeButtons()
 }
 
 func (m model) viewDockerError(height int) string {

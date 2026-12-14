@@ -12,12 +12,12 @@ import (
 
 // The box at the top of the home screen adds sites to the queue. It has the
 // keyboard when the app opens. Enter adds what's in it to the queue, and esc
-// (or ↓ from its last line) moves down to the top of the list below it; a, or
-// ↑ from the top of the list, moves back up.
+// (or ↓ from its last line) moves down to the top of the list below it; esc
+// again, a, i or o (as in vim), or ↑ from the top of the list, moves back up.
 
 const (
 	inputPlaceholder = "Type or paste one or more URLs"
-	inputHint        = "Press a to add sites"
+	inputHint        = "Click here or press esc to add sites"
 )
 
 func (m *model) focusInput() tea.Cmd {

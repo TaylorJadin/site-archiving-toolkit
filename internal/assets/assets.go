@@ -1,5 +1,8 @@
-// Package assets holds the files that are baked into the binary: the crawler
-// image's Dockerfile, the queue runner script and the templates it uses.
+// Package assets holds the files that are baked into the binary: the build
+// files for the two Docker images the toolkit makes, and the pages the web
+// server shows. Runner is the crawler (Browsertrix Crawler plus the queue
+// runner and the templates it uses) and Server is the web server that serves
+// archives.
 package assets
 
 import (
@@ -17,9 +20,16 @@ import (
 //go:embed files
 var files embed.FS
 
-// BuildContext returns a tar archive to pipe into `docker build -`.
-func BuildContext() ([]byte, error) {
-	names, err := fileNames()
+// The images, named after their folders in files.
+const (
+	Runner = "runner"
+	Server = "server"
+)
+
+// BuildContext returns a tar archive of an image's files to pipe into
+// `docker build -`.
+func BuildContext(image string) ([]byte, error) {
+	names, err := fileNames(image)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +37,7 @@ func BuildContext() ([]byte, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, name := range names {
-		data, err := read(name)
+		data, err := read(image, name)
 		if err != nil {
 			return nil, err
 		}
@@ -48,17 +58,17 @@ func BuildContext() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Hash identifies this version of the embedded files plus any extra inputs
-// (such as the base image), so the crawler image is only rebuilt when one of
+// Hash identifies this version of an image's embedded files plus any extra
+// inputs (such as the base image), so the image is only rebuilt when one of
 // them changes.
-func Hash(extra ...string) (string, error) {
-	names, err := fileNames()
+func Hash(image string, extra ...string) (string, error) {
+	names, err := fileNames(image)
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
 	for _, name := range names {
-		data, err := read(name)
+		data, err := read(image, name)
 		if err != nil {
 			return "", err
 		}
@@ -74,8 +84,14 @@ func Hash(extra ...string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil))[:12], nil
 }
 
-func fileNames() ([]string, error) {
-	entries, err := fs.ReadDir(files, "files")
+// Web returns one of the files in files/web, which the app uses to make the
+// web server's pages.
+func Web(name string) ([]byte, error) {
+	return read("web", name)
+}
+
+func fileNames(image string) ([]string, error) {
+	entries, err := fs.ReadDir(files, path.Join("files", image))
 	if err != nil {
 		return nil, err
 	}
@@ -91,8 +107,8 @@ func fileNames() ([]string, error) {
 
 // read returns an embedded file with Unix line endings, so a checkout with
 // CRLF line endings on Windows still produces a working Linux image.
-func read(name string) ([]byte, error) {
-	data, err := files.ReadFile(path.Join("files", name))
+func read(image, name string) ([]byte, error) {
+	data, err := files.ReadFile(path.Join("files", image, name))
 	if err != nil {
 		return nil, err
 	}

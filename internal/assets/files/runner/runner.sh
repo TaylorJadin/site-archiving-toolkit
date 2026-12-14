@@ -23,9 +23,13 @@ TEMPLATES=/opt/site-archiving-toolkit
 CRAWLS=/crawls
 REPLAY_CDN=https://cdn.jsdelivr.net/npm/replaywebpage
 
-# Crawl folders are named <timestamp>-<site>, with an INCOMPLETE- prefix while
-# the crawl is running or if it failed.
-CRAWL_DIR_PATTERN='^(INCOMPLETE-)?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}-(.+)$'
+# Crawl folders are named after the time the crawl started, in seconds since
+# 1970, with an INCOMPLETE- prefix while the crawl is running or if it failed.
+# Each holds the address that was crawled in URL_FILE. Earlier versions named
+# them <date>T<time>-<site>.
+CRAWL_DIR_PATTERN='^(INCOMPLETE-)?[0-9]+$'
+OLD_CRAWL_DIR_PATTERN='^(INCOMPLETE-)?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}-(.+)$'
+URL_FILE=.crawl-url
 
 log() {
 	printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
@@ -59,17 +63,18 @@ html_escape() {
 reset_job() {
 	JOB_URL=""
 	JOB_NAME=""
-	CREATE_ZIP=true
 	REDIRECT_TEMPLATE=false
 	SKIP_EXISTING_CRAWLS=false
 	BROWSERTRIX_ARGS=(--workers 4 --text)
 }
 
-# crawl_site makes the web archive. It returns 0 if the crawl finished cleanly, 1 if
-# there's no archive, and 2 if there is an archive but the crawler reported
-# errors.
+# crawl_site makes the web archive: the crawl folder ends up with the crawl's
+# log, the WACZ file, an index.html that shows it with ReplayWeb.page and the
+# replay folder that holds ReplayWeb.page. It returns 0 if the crawl finished
+# cleanly, 1 if there's no archive, and 2 if there is an archive but the
+# crawler reported errors.
 crawl_site() {
-	local out="$crawl_dir/webrecorder"
+	local out="$crawl_dir"
 	# Browsertrix writes its WARC files inside the container, which is much
 	# faster than a bind mount on macOS and Windows. Only the WACZ is kept.
 	local work="/tmp/browsertrix-$now"
@@ -83,7 +88,7 @@ crawl_site() {
 	# site's state and exiting straight away.
 	crawl --url "$JOB_URL" --generateWACZ --collection archive --cwd "$work" \
 		--crawlId "$crawl_id" --statsFilename "$CURRENT/browsertrix-stats.json" \
-		"${BROWSERTRIX_ARGS[@]}" > "$crawl_dir/webrecorder.log" 2>&1
+		"${BROWSERTRIX_ARGS[@]}" > "$out/webrecorder.log" 2>&1
 	rc=$?
 	# Don't let state from every crawl in a long queue build up.
 	pkill -x redis-server 2>/dev/null
@@ -91,7 +96,7 @@ crawl_site() {
 
 	if [ ! -f "$wacz" ]; then
 		rm -rf "$work"
-		log "Browsertrix Crawler exited with code $rc and didn't make an archive" >> "$crawl_dir/webrecorder.log"
+		log "Browsertrix Crawler exited with code $rc and didn't make an archive" >> "$out/webrecorder.log"
 		return 1
 	fi
 
@@ -102,7 +107,7 @@ crawl_site() {
 	# ReplayWeb.page lets the archive be viewed from any web server.
 	mkdir -p "$out/replay"
 	if ! wget -q -O "$out/replay/ui.js" "$REPLAY_CDN/ui.js" || ! wget -q -O "$out/replay/sw.js" "$REPLAY_CDN/sw.js"; then
-		log "Warning: couldn't download ReplayWeb.page from $REPLAY_CDN" >> "$crawl_dir/webrecorder.log"
+		log "Warning: couldn't download ReplayWeb.page from $REPLAY_CDN" >> "$out/webrecorder.log"
 	fi
 
 	sed -e "s|CRAWL_URL|$(sed_escape "$(html_escape "$JOB_URL")")|g" \
@@ -118,24 +123,36 @@ crawl_site() {
 
 	fix_permissions "$out"
 
-	if [ "$CREATE_ZIP" = true ]; then
-		set_status zipping
-		(cd "$out" && zip -q -r "../webrecorder-$file_name.zip" .)
-	fi
-
 	[ "$rc" -eq 0 ] || return 2
+}
+
+# site_key <url>: the address without http:// or https://, or a slash at the
+# end, so two ways of writing the same address match.
+site_key() {
+	local s=${1#http://}
+	s=${s#https://}
+	printf '%s' "${s%/}"
 }
 
 # Returns success (and prints the folder name) if a completed crawl of this
 # site already exists. Incomplete crawls of the site are removed.
 find_existing_crawl() {
-	local dir base found=""
+	local dir base incomplete found="" want
+	want=$(site_key "$JOB_URL")
 	for dir in "$CRAWLS"/*/; do
 		[ -d "$dir" ] || continue
 		base=$(basename "$dir")
-		[[ $base =~ $CRAWL_DIR_PATTERN ]] || continue
-		[ "${BASH_REMATCH[2]}" = "$JOB_NAME" ] || continue
-		if [ -n "${BASH_REMATCH[1]}" ]; then
+		if [[ $base =~ $CRAWL_DIR_PATTERN ]]; then
+			incomplete=${BASH_REMATCH[1]}
+			[ -f "$dir$URL_FILE" ] || continue
+			[ "$(site_key "$(head -n 1 "$dir$URL_FILE")")" = "$want" ] || continue
+		elif [[ $base =~ $OLD_CRAWL_DIR_PATTERN ]]; then
+			incomplete=${BASH_REMATCH[1]}
+			[ "${BASH_REMATCH[2]}" = "$JOB_NAME" ] || continue
+		else
+			continue
+		fi
+		if [ -n "$incomplete" ]; then
 			log "Removing incomplete crawl $base" >&2
 			rm -rf "$dir" || log "Couldn't remove $base" >&2
 		else
@@ -168,10 +185,16 @@ run_job() {
 		return 0
 	fi
 
-	now=$(date +%Y-%m-%dT%H%M%S)
-	crawl_id="$now-$JOB_NAME"
+	now=$(date +%s)
+	# A crawl that fails straight away can leave a folder named after this
+	# second already.
+	while [ -e "$CRAWLS/$now" ] || [ -e "$CRAWLS/INCOMPLETE-$now" ]; do
+		now=$((now + 1))
+	done
+	crawl_id=$now
 	crawl_dir="$CRAWLS/INCOMPLETE-$crawl_id"
 	mkdir -p "$crawl_dir"
+	printf '%s\n' "$JOB_URL" > "$crawl_dir/$URL_FILE"
 	printf '%s\n' "$crawl_id" > "$CURRENT/id"
 	date +%s > "$CURRENT/started"
 	set_status starting

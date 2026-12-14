@@ -2,10 +2,13 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/atotto/clipboard"
 
 	"github.com/TaylorJadin/site-archiving-toolkit/internal/config"
 	"github.com/TaylorJadin/site-archiving-toolkit/internal/docker"
@@ -126,6 +129,7 @@ type doneMsg struct {
 	text         string
 	err          error
 	reloadCrawls bool
+	server       *toolkit.ServerState // the server's new state, to show straight away
 }
 
 func action(ctx context.Context, fn func(ctx context.Context) (string, error)) tea.Cmd {
@@ -137,25 +141,111 @@ func action(ctx context.Context, fn func(ctx context.Context) (string, error)) t
 	}
 }
 
-func startServer(ctx context.Context, cfg *config.Config) tea.Cmd {
+// serveAll has the web server serve every archive, starting it if needed.
+func serveAll(ctx context.Context, cfg *config.Config) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		st, err := toolkit.ServeAll(ctx, cfg)
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		return doneMsg{text: "Serving all archives. Click the server link to see them", server: &st}
+	}
+}
+
+// serveCrawl has the web server serve just one crawl's archive.
+func serveCrawl(ctx context.Context, cfg *config.Config, c toolkit.Crawl) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		st, err := toolkit.ServeCrawl(ctx, cfg, c)
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		return doneMsg{text: "Serving " + c.Site + ". Click its link to see it", server: &st}
+	}
+}
+
+func stopServer(ctx context.Context) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if err := toolkit.StopServer(ctx); err != nil {
+			return doneMsg{err: err}
+		}
+		return doneMsg{text: "Stopped the server", server: &toolkit.ServerState{}}
+	}
+}
+
+// restartServer has the web server pick up new settings (restarting it if
+// it has to), serving what it served before.
+func restartServer(ctx context.Context, cfg *config.Config, done string) tea.Cmd {
 	return action(ctx, func(ctx context.Context) (string, error) {
 		if err := toolkit.StartServer(ctx, cfg); err != nil {
 			return "", err
 		}
-		st, _ := toolkit.Server(ctx)
-		return "Preview server running at " + st.URL("") + ". Select a finished crawl to get its link", nil
+		return done, nil
 	})
 }
 
-func stopServer(ctx context.Context) tea.Cmd {
-	return action(ctx, func(ctx context.Context) (string, error) {
-		return "Stopped the preview server", toolkit.StopServer(ctx)
+// serverRefreshedMsg reports that the web server was brought up to date with
+// the crawls folder.
+type serverRefreshedMsg struct {
+	stopped bool // the archive it was serving is gone, so it was stopped
+	err     error
+}
+
+// refreshServer brings the web server up to date with the crawls folder, so
+// its list of archives shows crawls that have finished since it started.
+func refreshServer(ctx context.Context, cfg *config.Config) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		stopped, err := toolkit.RefreshServer(ctx, cfg)
+		return serverRefreshedMsg{stopped: stopped, err: err}
+	}
+}
+
+// openLink opens a link in a browser.
+func openLink(url string) tea.Cmd {
+	return func() tea.Msg {
+		switch err := toolkit.OpenURL(url); {
+		case errors.Is(err, toolkit.ErrNoBrowser):
+			return doneMsg{err: errors.New("there's no browser here to open it in, so copy the link instead")}
+		case err != nil:
+			return doneMsg{err: fmt.Errorf("couldn't open your browser: %w", err)}
+		}
+		return doneMsg{text: "Opened the link in your browser"}
+	}
+}
+
+// copyLink copies text to the clipboard. Terminals that support it do this
+// for the app (even over SSH); the computer's own clipboard is set too, for
+// terminals that don't.
+func copyLink(text string) tea.Cmd {
+	return tea.Batch(tea.SetClipboard(text), func() tea.Msg {
+		_ = clipboard.WriteAll(text)
+		return nil
 	})
 }
 
-func clearQueue(ctx context.Context, cfg *config.Config) tea.Cmd {
+// clearQueue removes the sites waiting in the queue, then (if stop is set)
+// stops the crawl in progress, of site. The queue is cleared first, so the
+// runner can't move on to the next site in between.
+func clearQueue(ctx context.Context, cfg *config.Config, stop bool, site string) tea.Cmd {
 	return action(ctx, func(ctx context.Context) (string, error) {
-		return "Cleared the queue", toolkit.ClearQueue(cfg)
+		if err := toolkit.ClearQueue(cfg); err != nil {
+			return "", err
+		}
+		if !stop {
+			return "Cleared the queue", nil
+		}
+		done := "Stopped crawling and cleared the queue"
+		if site != "" {
+			done = "Stopped crawling " + site + " and cleared the queue"
+		}
+		return done, toolkit.StopRunner(ctx)
 	})
 }
 
@@ -229,6 +319,14 @@ func deleteCrawl(ctx context.Context, cfg *config.Config, c toolkit.Crawl) tea.C
 		defer cancel()
 		if err := toolkit.DeleteCrawl(ctx, cfg, c); err != nil {
 			return doneMsg{err: err, reloadCrawls: true}
+		}
+		// Take it off the server.
+		stopped, err := toolkit.RefreshServer(ctx, cfg)
+		switch {
+		case err != nil:
+			return doneMsg{err: fmt.Errorf("deleted %s, but couldn't update the web server: %w", c.Folder, err), reloadCrawls: true}
+		case stopped:
+			return doneMsg{text: "Deleted " + c.Folder + " and stopped the server, which was serving it", reloadCrawls: true, server: &toolkit.ServerState{}}
 		}
 		return doneMsg{text: "Deleted " + c.Folder, reloadCrawls: true}
 	}

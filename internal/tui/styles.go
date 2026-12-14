@@ -8,6 +8,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/TaylorJadin/site-archiving-toolkit/internal/toolkit"
 )
 
 type styles struct {
@@ -24,10 +26,11 @@ type styles struct {
 	errText    lipgloss.Style
 	accentText lipgloss.Style
 	selected   lipgloss.Style
-	key        lipgloss.Style
+	button     lipgloss.Style
+	buttonKey  lipgloss.Style
+	link       lipgloss.Style
 	box        lipgloss.Style
 	focusedBox lipgloss.Style
-	badge      lipgloss.Style
 	flashOK    lipgloss.Style
 	flashErr   lipgloss.Style
 	confirm    lipgloss.Style
@@ -47,6 +50,7 @@ func newStyles(dark bool) styles {
 	// Dimmer than muted, but still readable (unlike faint).
 	subtle := ld(lipgloss.Color("#7D8187"), lipgloss.Color("#787D85"))
 	selectedBg := ld(lipgloss.Color("#ECE9FF"), lipgloss.Color("#2E2A4F"))
+	buttonBg := ld(lipgloss.Color("#E4E6EA"), lipgloss.Color("#34373E"))
 
 	s.title = lipgloss.NewStyle().Bold(true).Foreground(s.accent)
 	s.rule = lipgloss.NewStyle().Foreground(s.faint)
@@ -59,37 +63,15 @@ func newStyles(dark bool) styles {
 	s.errText = lipgloss.NewStyle().Foreground(s.err)
 	s.accentText = lipgloss.NewStyle().Foreground(s.accent)
 	s.selected = lipgloss.NewStyle().Background(selectedBg).Foreground(text)
-	s.key = lipgloss.NewStyle().Bold(true).Foreground(text)
+	s.button = lipgloss.NewStyle().Background(buttonBg).Foreground(text)
+	s.buttonKey = s.button.Bold(true).Foreground(s.accent)
+	s.link = lipgloss.NewStyle().Foreground(s.accent).Underline(true)
 	s.box = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(s.faint).Padding(0, 1)
 	s.focusedBox = s.box.BorderForeground(s.accent)
-	s.badge = lipgloss.NewStyle().Bold(true).Padding(0, 1)
 	s.flashOK = lipgloss.NewStyle().Foreground(s.ok)
 	s.flashErr = lipgloss.NewStyle().Foreground(s.err)
 	s.confirm = lipgloss.NewStyle().Bold(true).Foreground(s.warn)
 	return s
-}
-
-// helpFit renders key hints like "enter log · q quit" as key, description
-// pairs, in as much of width as they fit (0 for no limit). The last hint is
-// how to quit or go back, so it's always kept; the ones before it are left
-// out from the end.
-func (s styles) helpFit(width int, pairs ...string) string {
-	if len(pairs) < 2 {
-		return ""
-	}
-	sep := s.faintText.Render(" · ")
-	hint := func(i int) string { return s.key.Render(pairs[i]) + " " + s.mutedText.Render(pairs[i+1]) }
-	lastAt := len(pairs) - 2
-	last := hint(lastAt)
-	line := ""
-	for i := 0; i < lastAt; i += 2 {
-		next := line + hint(i) + sep
-		if width > 0 && lipgloss.Width(next+last) > width {
-			break
-		}
-		line = next
-	}
-	return line + last
 }
 
 func truncate(s string, width int) string {
@@ -97,6 +79,15 @@ func truncate(s string, width int) string {
 		return ""
 	}
 	return ansi.Truncate(s, width, "…")
+}
+
+// truncateStart cuts a plain string down to width from its start, for paths
+// whose end matters most.
+func truncateStart(s string, width int) string {
+	if over := ansi.StringWidth(s) - width; over > 0 && width > 0 {
+		return ansi.TruncateLeft(s, over+1, "…")
+	}
+	return s
 }
 
 // padRight pads a possibly styled string with spaces to a display width.
@@ -108,16 +99,7 @@ func padRight(s string, width int) string {
 }
 
 func humanBytes(n int64) string {
-	const unit = 1000
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "kMGTPE"[exp])
+	return toolkit.FormatSize(n)
 }
 
 func humanDuration(d time.Duration) string {

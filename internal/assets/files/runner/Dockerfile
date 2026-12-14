@@ -8,7 +8,7 @@ ARG BROWSERTRIX_IMAGE=webrecorder/browsertrix-crawler:latest
 FROM ${BROWSERTRIX_IMAGE}
 
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zip wget ca-certificates \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wget ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.sh /usr/local/bin/site-archiving-toolkit-runner

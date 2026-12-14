@@ -30,7 +30,7 @@ type Current struct {
 	ID      string // crawl folder name without the INCOMPLETE- prefix
 	Dir     string // full path of the crawl folder
 	Started time.Time
-	State   string // starting, crawling, saving or zipping
+	State   string // starting, crawling or saving
 	Stats   *BrowsertrixStats
 }
 
@@ -57,7 +57,7 @@ func GetStatus(ctx context.Context, cfg *config.Config) (Status, error) {
 	if st.RunnerRunning, err = RunnerRunning(ctx); err != nil {
 		return st, err
 	}
-	if st.Server, err = Server(ctx); err != nil {
+	if st.Server, err = Server(ctx, cfg); err != nil {
 		return st, err
 	}
 	st.Queue = Queue(cfg)

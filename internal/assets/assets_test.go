@@ -9,7 +9,19 @@ import (
 )
 
 func TestBuildContext(t *testing.T) {
-	data, err := BuildContext()
+	// Every file each Dockerfile copies must be in its context.
+	want := map[string][]string{
+		Runner: {"Dockerfile", "runner.sh", "index.html", "redirect.php", "htaccess"},
+		Server: {"Dockerfile", "entrypoint.sh", "zip-archive.sh"},
+	}
+	for image, names := range want {
+		checkBuildContext(t, image, names)
+	}
+}
+
+func checkBuildContext(t *testing.T, image string, names []string) {
+	t.Helper()
+	data, err := BuildContext(image)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,34 +41,44 @@ func TestBuildContext(t *testing.T) {
 			t.Errorf("%s has CRLF line endings", h.Name)
 		}
 	}
-	// Every file the Dockerfile copies must be in the context.
-	for _, name := range []string{"Dockerfile", "runner.sh", "index.html", "redirect.php", "htaccess"} {
+	for _, name := range names {
 		if !found[name] {
-			t.Errorf("build context is missing %s", name)
+			t.Errorf("%s build context is missing %s", image, name)
 		}
+	}
+	if len(found) != len(names) {
+		t.Errorf("%s build context has %d files, want %d", image, len(found), len(names))
 	}
 }
 
 func TestHashChangesWithBaseImage(t *testing.T) {
-	a, _ := Hash("image:1")
-	b, _ := Hash("image:2")
-	if a == b || len(a) != 12 {
-		t.Errorf("hashes %q and %q", a, b)
+	a, _ := Hash(Runner, "image:1")
+	b, _ := Hash(Runner, "image:2")
+	c, _ := Hash(Server, "image:1")
+	if a == b || a == c || len(a) != 12 {
+		t.Errorf("hashes %q, %q and %q", a, b, c)
 	}
 }
 
-func TestRunnerScriptParses(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash not available")
+func TestScriptsParse(t *testing.T) {
+	scripts := []struct{ shell, image, name string }{
+		{"bash", Runner, "runner.sh"},
+		{"sh", Server, "entrypoint.sh"},
+		{"sh", Server, "zip-archive.sh"},
 	}
-	script, err := read("runner.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(bash, "-n")
-	cmd.Stdin = bytes.NewReader(script)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Errorf("runner.sh has a syntax error: %v\n%s", err, out)
+	for _, s := range scripts {
+		shell, err := exec.LookPath(s.shell)
+		if err != nil {
+			t.Skipf("%s not available", s.shell)
+		}
+		script, err := read(s.image, s.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(shell, "-n")
+		cmd.Stdin = bytes.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s has a syntax error: %v\n%s", s.name, err, out)
+		}
 	}
 }
