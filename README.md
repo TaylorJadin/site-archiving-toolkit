@@ -100,25 +100,25 @@ Add `--dir /path/to/folder` before the command to keep the settings and crawls s
 
 ### Viewing and downloading your archived sites
 
-Each crawl is saved in the `crawls` folder, named after the time it started in seconds since 1970 ([Unix time](https://en.wikipedia.org/wiki/Unix_time)). A crawl that is still running, was stopped, or failed starts with `INCOMPLETE-`. The app and the server show each crawl by its URL, which is kept in the folder's hidden `.crawl-url` file.
+Each crawl is saved in the `crawls` folder, named after the time it started in seconds since 1970 ([Unix time](https://en.wikipedia.org/wiki/Unix_time)) and the URL, like `1797285108-example.com-blog` for `https://example.com/blog/`. A crawl that is still running, was stopped, or failed starts with `INCOMPLETE-`. The app and the server show each crawl by its exact URL, which is kept in the folder's hidden `.crawl-url` file.
 
 ```
-crawls/1797285108/
-├── example.com-1797285108.wacz   the web archive
-├── index.html                     a ReplayWeb.page viewer for it
-├── replay/                        ReplayWeb.page itself
-├── webrecorder.log                the crawl log
-└── .crawl-url                     the URL that was crawled
+crawls/1797285108-example.com-blog/
+├── example.com-blog-1797285108.wacz   the web archive
+├── index.html                          a ReplayWeb.page viewer for it
+├── replay/                             ReplayWeb.page itself
+├── webrecorder.log                     the crawl log
+└── .crawl-url                          the URL that was crawled
 ```
 
-(Earlier versions named crawl folders after the time and the site, like `2026-12-10T145342-example.com`, and kept everything but the log in a `webrecorder` folder. Those crawls still work, and the app moves their files out of `webrecorder` folders the first time it runs. If they have a `webrecorder-….zip` file from the earlier versions, you can delete it: zip files are now made when you download them.)
+(Earlier versions wrote the time as a date, like `2026-12-10T145342-example.com`, and kept everything but the log in a `webrecorder` folder. Those crawls still work, and the app moves their files out of `webrecorder` folders the first time it runs. If they have a `webrecorder-….zip` file from the earlier versions, you can delete it: zip files are now made when you download them.)
 
 The toolkit's web server ([Caddy](https://caddyserver.com), in Docker) serves your archives at `http://localhost/` (or the port and address you set). The app's list shows what it's serving, with the links to it, just above your finished crawls. It does one of two things:
 
 - **Serve every archive**: select **Server status: down** on the list and press <kbd>enter</kbd> (or run `server start`). Its link shows a page listing every finished crawl by its URL. Click one to view it, or click **Download zip**. The settings can change the page's title and hide its zip buttons, how many archives there are, their sizes, or when they were crawled.
 - **Serve one archive**: open a crawl and press <kbd>enter</kbd>. The link goes straight to that archive, and the others aren't there. The list marks the archive being served.
 
-Each archive is at `http://localhost/1797285108/` (named after its folder), and downloads as a zip file (with its log) from the same address with `.zip` on the end instead of the last `/`. The zip file is made as it downloads, so it doesn't take up any space.
+Each archive is at `http://localhost/1797285108-example.com-blog/` (named after its folder), and downloads as a zip file (with its log) from the same address with `.zip` on the end instead of the last `/`. The zip file is made as it downloads, so it doesn't take up any space.
 
 Pages from the server keep up with the app: when you serve something else, open browser tabs go to it within a couple of seconds, and the list of archives updates as crawls finish or are deleted (while the app is open). The server keeps running after you quit the app. To stop it, press <kbd>enter</kbd> on the server in the list (or on the screen of the crawl it's serving), or run `server stop`.
 

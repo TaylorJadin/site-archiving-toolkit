@@ -58,11 +58,12 @@ func (c Crawl) ID() string {
 }
 
 // Crawl folders are named after the time the crawl started, in seconds
-// since 1970 (Unix time), with an INCOMPLETE- prefix while the crawl runs or
-// if it failed. Earlier versions of the toolkit named them after the time and
-// the site, like 2026-12-11T132928-example.com.
+// since 1970 (Unix time), and the site, like 1797285108-example.com, with an
+// INCOMPLETE- prefix while the crawl runs or if it failed. Earlier versions of
+// the toolkit wrote the time as a date, like 2026-12-11T132928-example.com, or
+// left out the site.
 var (
-	crawlFolderRe    = regexp.MustCompile(`^(INCOMPLETE-)?(\d{9,})$`)
+	crawlFolderRe    = regexp.MustCompile(`^(INCOMPLETE-)?(\d{9,})(?:-(.+))?$`)
 	oldCrawlFolderRe = regexp.MustCompile(`^(INCOMPLETE-)?(\d{4}-\d{2}-\d{2}T\d{6})-(.+)$`)
 )
 
@@ -114,6 +115,9 @@ func ListCrawls(cfg *config.Config) ([]Crawl, error) {
 			c.Incomplete = m[1] != ""
 			secs, _ := strconv.ParseInt(m[2], 10, 64)
 			c.Time = time.Unix(secs, 0)
+			if m[3] != "" {
+				c.Site = m[3]
+			}
 		} else if m := oldCrawlFolderRe.FindStringSubmatch(e.Name()); m != nil {
 			c.Incomplete = m[1] != ""
 			c.Time, _ = time.ParseInLocation("2006-01-02T150405", m[2], time.Local)

@@ -23,11 +23,12 @@ TEMPLATES=/opt/site-archiving-toolkit
 CRAWLS=/crawls
 REPLAY_CDN=https://cdn.jsdelivr.net/npm/replaywebpage
 
-# Crawl folders are named after the time the crawl started, in seconds since
-# 1970, with an INCOMPLETE- prefix while the crawl is running or if it failed.
-# Each holds the address that was crawled in URL_FILE. Earlier versions named
-# them <date>T<time>-<site>.
-CRAWL_DIR_PATTERN='^(INCOMPLETE-)?[0-9]+$'
+# Crawl folders are named <time>-<site>: the time the crawl started, in
+# seconds since 1970, and the site's JOB_NAME, with an INCOMPLETE- prefix while
+# the crawl is running or if it failed. Each holds the address that was crawled
+# in URL_FILE. Earlier versions named them <date>T<time>-<site>, or briefly
+# just <time>.
+CRAWL_DIR_PATTERN='^(INCOMPLETE-)?[0-9]{9,}(-(.+))?$'
 OLD_CRAWL_DIR_PATTERN='^(INCOMPLETE-)?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}-(.+)$'
 URL_FILE=.crawl-url
 
@@ -137,20 +138,26 @@ site_key() {
 # Returns success (and prints the folder name) if a completed crawl of this
 # site already exists. Incomplete crawls of the site are removed.
 find_existing_crawl() {
-	local dir base incomplete found="" want
+	local dir base incomplete name found="" want
 	want=$(site_key "$JOB_URL")
 	for dir in "$CRAWLS"/*/; do
 		[ -d "$dir" ] || continue
 		base=$(basename "$dir")
 		if [[ $base =~ $CRAWL_DIR_PATTERN ]]; then
 			incomplete=${BASH_REMATCH[1]}
-			[ -f "$dir$URL_FILE" ] || continue
-			[ "$(site_key "$(head -n 1 "$dir$URL_FILE")")" = "$want" ] || continue
+			name=${BASH_REMATCH[3]}
 		elif [[ $base =~ $OLD_CRAWL_DIR_PATTERN ]]; then
 			incomplete=${BASH_REMATCH[1]}
-			[ "${BASH_REMATCH[2]}" = "$JOB_NAME" ] || continue
+			name=${BASH_REMATCH[2]}
 		else
 			continue
+		fi
+		# The address in URL_FILE is exact; the name in the folder is only
+		# what's left of it after making it safe for a folder name.
+		if [ -f "$dir$URL_FILE" ]; then
+			[ "$(site_key "$(head -n 1 "$dir$URL_FILE")")" = "$want" ] || continue
+		else
+			[ -n "$name" ] && [ "$name" = "$JOB_NAME" ] || continue
 		fi
 		if [ -n "$incomplete" ]; then
 			log "Removing incomplete crawl $base" >&2
@@ -186,12 +193,12 @@ run_job() {
 	fi
 
 	now=$(date +%s)
-	# A crawl that fails straight away can leave a folder named after this
-	# second already.
-	while [ -e "$CRAWLS/$now" ] || [ -e "$CRAWLS/INCOMPLETE-$now" ]; do
+	# A crawl of the same site that fails straight away can leave a folder
+	# named after this second already.
+	while [ -e "$CRAWLS/$now-$JOB_NAME" ] || [ -e "$CRAWLS/INCOMPLETE-$now-$JOB_NAME" ]; do
 		now=$((now + 1))
 	done
-	crawl_id=$now
+	crawl_id="$now-$JOB_NAME"
 	crawl_dir="$CRAWLS/INCOMPLETE-$crawl_id"
 	mkdir -p "$crawl_dir"
 	printf '%s\n' "$JOB_URL" > "$crawl_dir/$URL_FILE"

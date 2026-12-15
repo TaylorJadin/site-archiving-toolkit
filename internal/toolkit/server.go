@@ -371,7 +371,7 @@ func reloadServer(ctx context.Context) error {
 var unsafeFileChars = regexp.MustCompile(`[^A-Za-z0-9._~-]+`)
 
 // Slug is a crawl's name in the server's links: its folder name, like
-// 2026-12-11T132928-example.com, when that can be used in a link as it is.
+// 1797285108-example.com, when that can be used in a link as it is.
 func Slug(folder string) string {
 	s := strings.Trim(unsafeFileChars.ReplaceAllString(folder, "-"), "-.")
 	switch lower := strings.ToLower(s); {

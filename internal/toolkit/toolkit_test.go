@@ -156,17 +156,18 @@ func TestListCrawls(t *testing.T) {
 		"INCOMPLETE-2026-02-02T030405-example.org/webrecorder",
 		"something-else",
 		".hidden",
-		"1772000000",
-		"INCOMPLETE-1773000000",
+		"1771000000",
+		"1772000000-example.net-blog",
+		"INCOMPLETE-1773000000-failed.example",
 	} {
 		if err := os.MkdirAll(filepath.Join(crawls, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	_ = os.WriteFile(filepath.Join(crawls, "2026-01-02T030405-example.com/webrecorder/index.html"), []byte("x"), 0o644)
-	_ = os.WriteFile(filepath.Join(crawls, "1772000000/index.html"), []byte("x"), 0o644)
-	_ = os.WriteFile(filepath.Join(crawls, "1772000000", URLFile), []byte("https://example.net/blog/\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(crawls, "INCOMPLETE-1773000000", URLFile), []byte("https://failed.example/\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(crawls, "1771000000", URLFile), []byte("https://example.info/\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(crawls, "1772000000-example.net-blog/index.html"), []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(crawls, "1772000000-example.net-blog", URLFile), []byte("https://example.net/blog/\n"), 0o644)
 	if err := os.MkdirAll(cfg.StateDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestListCrawls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 5 {
+	if len(list) != 6 {
 		t.Fatalf("got %d crawls: %+v", len(list), list)
 	}
 	byFolder := map[string]Crawl{}
@@ -190,11 +191,17 @@ func TestListCrawls(t *testing.T) {
 	if c := byFolder["INCOMPLETE-2026-02-02T030405-example.org"]; !c.Incomplete || c.Site != "example.org" || c.HasArchive || c.ID() != "2026-02-02T030405-example.org" {
 		t.Errorf("unexpected crawl %+v", c)
 	}
-	// Folders named after the time in seconds, with the address in them.
-	if c := byFolder["1772000000"]; c.Site != "example.net/blog" || c.URL != "https://example.net/blog/" || !c.HasArchive || c.Incomplete || !c.Time.Equal(time.Unix(1772000000, 0)) {
+	// Folders named after the time in seconds and the site, with the exact
+	// address in them.
+	if c := byFolder["1772000000-example.net-blog"]; c.Site != "example.net/blog" || c.URL != "https://example.net/blog/" || !c.HasArchive || c.Incomplete || !c.Time.Equal(time.Unix(1772000000, 0)) {
 		t.Errorf("unexpected crawl %+v", c)
 	}
-	if c := byFolder["INCOMPLETE-1773000000"]; c.Site != "failed.example" || !c.Incomplete || c.HasArchive || c.ID() != "1773000000" {
+	// Without the address, the site comes from the folder name.
+	if c := byFolder["INCOMPLETE-1773000000-failed.example"]; c.Site != "failed.example" || !c.Incomplete || c.HasArchive || c.ID() != "1773000000-failed.example" || !c.Time.Equal(time.Unix(1773000000, 0)) {
+		t.Errorf("unexpected crawl %+v", c)
+	}
+	// Folders named only after the time.
+	if c := byFolder["1771000000"]; c.Site != "example.info" || c.Incomplete || !c.Time.Equal(time.Unix(1771000000, 0)) {
 		t.Errorf("unexpected crawl %+v", c)
 	}
 	// Newest first: the folder without a timestamp uses its modification time.
@@ -202,7 +209,7 @@ func TestListCrawls(t *testing.T) {
 	for _, c := range list {
 		order = append(order, c.Folder)
 	}
-	want := []string{"something-else", "INCOMPLETE-1773000000", "1772000000", "INCOMPLETE-2026-02-02T030405-example.org", "2026-01-02T030405-example.com"}
+	want := []string{"something-else", "INCOMPLETE-1773000000-failed.example", "1772000000-example.net-blog", "1771000000", "INCOMPLETE-2026-02-02T030405-example.org", "2026-01-02T030405-example.com"}
 	if !reflect.DeepEqual(order, want) {
 		t.Errorf("order = %q, want %q", order, want)
 	}
@@ -563,7 +570,7 @@ func TestLibraryOptions(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "x.wacz"), []byte("12345"), 0o644)
 	when := time.Date(2026, 12, 10, 14, 53, 42, 0, time.Local)
 	crawls := []Crawl{
-		{Folder: "1797000000", Site: "example.com/blog", URL: "https://example.com/blog/", Time: when, Archive: dir, HasArchive: true},
+		{Folder: "1797000000-example.com-blog", Site: "example.com/blog", URL: "https://example.com/blog/", Time: when, Archive: dir, HasArchive: true},
 		{Folder: "1796000000", Site: "1796000000", Time: when, Archive: dir, HasArchive: true, Result: "finished with errors"},
 	}
 	all := listOptions{Title: "Site archives", ZipButtons: true, Count: true, Sizes: true, Dates: true}
@@ -643,7 +650,7 @@ func TestServerHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	makeCrawl(t, cfg, "1772000000", false)
+	makeCrawl(t, cfg, "1772000000-example.com", false)
 	crawls, _ := ListCrawls(cfg)
 	httpApp := func() map[string]any {
 		t.Helper()
@@ -681,7 +688,7 @@ func TestServerHTTPS(t *testing.T) {
 
 	_ = cfg.Set(config.ServerURL, "https://archives.example.com")
 	app, _ := json.Marshal(httpApp())
-	for _, want := range []string{`"listen":[":443"]`, `"match":[{"host":["archives.example.com"]}]`, `"handler":"subroute"`, `/1772000000.zip`} {
+	for _, want := range []string{`"listen":[":443"]`, `"match":[{"host":["archives.example.com"]}]`, `"handler":"subroute"`, `/1772000000-example.com.zip`} {
 		if !strings.Contains(string(app), want) {
 			t.Errorf("HTTPS: no %s in %s", want, app)
 		}
